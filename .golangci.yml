@@ -1,0 +1,42 @@
+# golangci-lint v2 configuration for lazy-rabbit-mmuc.
+# Verify against `golangci-lint --version`; schema changed in v2.
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - errcheck       # unhandled errors — treats "swallowed errors"
+    - govet          # basic static analysis
+    - staticcheck    # strong static analysis
+    - ineffassign    # ineffective assignments
+    - unused         # dead code
+    - bodyclose      # http resp.Body not closed
+    - noctx          # HTTP requests without context
+    - depguard       # dependency / layering boundaries
+  settings:
+    depguard:
+      rules:
+        # The pure domain layer must not depend on web frameworks.
+        domain:
+          files:
+            - "**/internal/domain/**"
+          deny:
+            - pkg: "github.com/gin-gonic/gin"
+              desc: "domain must stay framework-free; keep gin in transport"
+            - pkg: "net/http"
+              desc: "domain must not import net/http; HTTP lives in transport"
+            - pkg: "github.com/gorilla/websocket"
+              desc: "domain must not know about websockets"
+            - pkg: "github.com/pion/webrtc"
+              desc: "domain must stay media-free; WebRTC lives in transport/sfu"
+  exclusions:
+    rules:
+      # Relax a few checks in tests.
+      - path: _test\.go
+        linters:
+          - errcheck
+          - bodyclose
+          - noctx

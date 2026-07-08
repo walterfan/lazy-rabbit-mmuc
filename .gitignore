@@ -1,0 +1,23 @@
+# Go
+cover.out
+cover.out.gated
+/lazy-rabbit-mmuc
+
+# start.sh / stop.sh runtime
+.server.pid
+.server.log
+
+# TLS material (self-signed, generated locally)
+certs/
+
+# Node / frontend
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+
+# Editor
+.DS_Store
+
+# user store
+data/

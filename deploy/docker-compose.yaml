@@ -1,0 +1,62 @@
+# Run the chat server (backend + built frontend) in Docker.
+#
+#   HTTP (default):
+#     docker compose -f deploy/docker-compose.yaml up --build
+#     open http://localhost:8750/
+#
+#   HTTPS/WSS: generate certs first (./generate-certs.sh writes ./certs), then:
+#     TLS_CERT=/certs/server.crt TLS_KEY=/certs/server.key \
+#       docker compose -f deploy/docker-compose.yaml up --build
+#     open https://localhost:8750/
+#
+# The build context is the repo root so the multi-stage Dockerfile can see both
+# frontend/ and the Go sources.
+services:
+  chat:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: lazy-rabbit-mmuc:latest
+    container_name: lazy-rabbit-mmuc
+    ports:
+      - "8750:8750"
+      # WebRTC audio (SFU): the single muxed UDP port for SRTP media. Must match
+      # UDP_MUX_PORT below and be reachable by remote peers.
+      - "${UDP_MUX_PORT:-7881}:${UDP_MUX_PORT:-7881}/udp"
+    environment:
+      ADDR: ":8750"
+      STATIC_DIR: "/app/frontend/dist"
+      # Set these (and mount ./certs below) to serve HTTPS/WSS. Leave empty for HTTP.
+      # NOTE: audio (microphone capture) requires HTTPS/WSS in the browser.
+      TLS_CERT: "${TLS_CERT:-}"
+      TLS_KEY: "${TLS_KEY:-}"
+      # Policy (see README): guests, password enforcement, password charset.
+      ALLOW_GUESTS: "${ALLOW_GUESTS:-true}"
+      ENFORCE_ROOM_PASSWORD: "${ENFORCE_ROOM_PASSWORD:-false}"
+      ROOM_PASSWORD_RULE: "${ROOM_PASSWORD_RULE:-alphanumeric}"
+      # Required when ALLOW_GUESTS=false; ephemeral if unset.
+      JWT_SECRET: "${JWT_SECRET:-}"
+      # Persisted user store lives on the mounted data volume.
+      USER_DB_PATH: "/data/users.db"
+      # WebRTC audio ICE config. STUN handles most NATs; set TURN for symmetric
+      # NAT. UDP_MUX_PORT multiplexes all SRTP media over one UDP port.
+      STUN_URLS: "${STUN_URLS:-stun:stun.l.google.com:19302}"
+      TURN_URLS: "${TURN_URLS:-}"
+      TURN_USERNAME: "${TURN_USERNAME:-}"
+      TURN_CREDENTIAL: "${TURN_CREDENTIAL:-}"
+      UDP_MUX_PORT: "${UDP_MUX_PORT:-7881}"
+    volumes:
+      # Self-signed certs from ./generate-certs.sh, mounted read-only at /certs.
+      - ../certs:/certs:ro
+      # Writable volume for the SQLite user store (accounts survive restarts).
+      - chat-data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8750/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  chat-data:

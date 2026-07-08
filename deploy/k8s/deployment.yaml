@@ -1,0 +1,128 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lazy-rabbit-mmuc
+  labels:
+    app: lazy-rabbit-mmuc
+spec:
+  # NOTE: room/occupant state is in-memory per pod. Chat only works correctly
+  # within a single pod. Keep replicas at 1 until a shared registry (e.g. Redis)
+  # backs the RoomRegistry. Scaling out is a documented non-goal for now.
+  replicas: 1
+  selector:
+    matchLabels:
+      app: lazy-rabbit-mmuc
+  template:
+    metadata:
+      labels:
+        app: lazy-rabbit-mmuc
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: chat
+          image: lazy-rabbit-mmuc:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8750
+            # WebRTC audio (SFU): single muxed UDP port for SRTP media. Must
+            # match UDP_MUX_PORT below and be reachable by peers (see Service).
+            - name: media
+              containerPort: 7881
+              protocol: UDP
+          env:
+            - name: ADDR
+              value: ":8750"
+            - name: STATIC_DIR
+              value: "/app/frontend/dist"
+            # Policy (see README). Adjust to taste.
+            - name: ALLOW_GUESTS
+              value: "true"
+            - name: ENFORCE_ROOM_PASSWORD
+              value: "false"
+            - name: ROOM_PASSWORD_RULE
+              value: "alphanumeric"
+            # WebRTC audio ICE config. STUN handles most NATs; configure TURN
+            # for symmetric NAT. Audio requires HTTPS/WSS in the browser (see
+            # the TLS notes below / Ingress). Single-pod SFU: media UDP must
+            # route to this one pod (keep replicas at 1).
+            - name: STUN_URLS
+              value: "stun:stun.l.google.com:19302"
+            - name: UDP_MUX_PORT
+              value: "7881"
+            # - name: TURN_URLS
+            #   value: "turn:turn.example.com:3478"
+            # - name: TURN_USERNAME
+            #   value: "user"
+            # - name: TURN_CREDENTIAL
+            #   value: "pass"
+            # Persisted user store on the PVC below.
+            - name: USER_DB_PATH
+              value: "/data/users.db"
+            # JWT secret. REQUIRED when ALLOW_GUESTS is "false". Provide via a
+            # Secret (create: kubectl create secret generic lazy-rabbit-mmuc-jwt
+            #   --from-literal=secret=<random>). Uncomment to use it.
+            # - name: JWT_SECRET
+            #   valueFrom:
+            #     secretKeyRef:
+            #       name: lazy-rabbit-mmuc-jwt
+            #       key: secret
+            # For in-cluster TLS, set these to the mounted secret paths and
+            # uncomment the volume + volumeMount below. Otherwise terminate TLS
+            # at the Ingress (see ingress.yaml).
+            # - name: TLS_CERT
+            #   value: "/tls/tls.crt"
+            # - name: TLS_KEY
+            #   value: "/tls/tls.key"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            # Writable path for the SQLite user store (root fs is read-only).
+            - name: data
+              mountPath: /data
+          #   - name: tls
+          #     mountPath: /tls
+          #     readOnly: true
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: lazy-rabbit-mmuc-data
+      #   - name: tls
+      #     secret:
+      #       secretName: lazy-rabbit-mmuc-tls
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lazy-rabbit-mmuc-data
+  labels:
+    app: lazy-rabbit-mmuc
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 100Mi

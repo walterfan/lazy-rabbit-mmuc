@@ -1,0 +1,33 @@
+# Optional: expose the service over HTTPS and route WebSocket traffic.
+# Assumes an nginx ingress controller and a TLS secret named
+# `lazy-rabbit-mmuc-tls` (create it from your cert, or use cert-manager).
+#
+#   kubectl create secret tls lazy-rabbit-mmuc-tls \
+#     --cert=certs/server.crt --key=certs/server.key
+#
+# WebSocket upgrade works through nginx by default; the annotations below raise
+# timeouts so long-lived chat connections are not dropped.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: lazy-rabbit-mmuc
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - chat.example.com
+      secretName: lazy-rabbit-mmuc-tls
+  rules:
+    - host: chat.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: lazy-rabbit-mmuc
+                port:
+                  number: 80

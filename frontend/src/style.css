@@ -1,0 +1,15 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Light blue-green (teal/cyan) gradient app background. */
+html,
+body,
+#app {
+  min-height: 100vh;
+}
+
+body {
+  background: linear-gradient(135deg, #e0f7fa 0%, #d7f2ec 45%, #cdefe0 100%);
+  background-attachment: fixed;
+}

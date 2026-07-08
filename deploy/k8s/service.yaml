@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: lazy-rabbit-mmuc
+  labels:
+    app: lazy-rabbit-mmuc
+spec:
+  type: ClusterIP
+  selector:
+    app: lazy-rabbit-mmuc
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+    # WebRTC audio (SFU) media. UDP must route to the single pod (in-memory
+    # SFU, replicas=1). A ClusterIP Service does not expose UDP externally —
+    # for remote peers use a NodePort/LoadBalancer that forwards this UDP port,
+    # or configure TURN. See deploy/README.md.
+    - name: media
+      port: 7881
+      targetPort: media
+      protocol: UDP

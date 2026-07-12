@@ -20,6 +20,8 @@ export const PresenceAction = {
   Left: 'left',
   AudioOn: 'audio-on',
   AudioOff: 'audio-off',
+  VideoOn: 'video-on',
+  VideoOff: 'video-off',
 } as const
 
 // Presence reasons carried on presence events (additive to action).
@@ -43,6 +45,7 @@ export interface OccupantView {
   role: string
   presence?: Presence
   publishing?: boolean
+  publishingVideo?: boolean
 }
 
 // MessageView is the wire shape of a retained history message.
@@ -93,6 +96,7 @@ export interface ServerSettings {
   passwordMin: number
   passwordMax: number
   audioEnabled?: boolean
+  videoEnabled?: boolean
   iceServers?: ICEServerConfig[]
 }
 

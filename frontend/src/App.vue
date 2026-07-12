@@ -72,6 +72,7 @@ onUnmounted(() => {
 })
 
 const audioEnabled = computed(() => settings.value?.audioEnabled ?? false)
+const videoEnabled = computed(() => settings.value?.videoEnabled ?? false)
 
 function onJoin(room: string, name: string, password: string) {
   chat.join(room, name, password, auth.token.value || undefined)
@@ -149,6 +150,10 @@ function onKickoff(name: string) {
         :audio-active="chat.audioActive.value"
         :audio-muted="chat.audioMuted.value"
         :remote-streams="chat.remoteStreams.value"
+        :video-enabled="videoEnabled"
+        :video-active="chat.videoActive.value"
+        :remote-video-streams="chat.remoteVideoStreams.value"
+        :local-video-stream="chat.localVideoStream.value"
         @send="chat.sendMessage"
         @join="onNavigate('room')"
         @leave="chat.leave"
@@ -157,6 +162,8 @@ function onKickoff(name: string) {
         @save="chat.saveHistory"
         @audio-join="chat.joinAudio"
         @audio-mute="() => chat.muteAudio()"
+        @video-join="chat.joinVideo"
+        @video-stop="chat.stopVideo"
       />
 
       <!-- Auth -->

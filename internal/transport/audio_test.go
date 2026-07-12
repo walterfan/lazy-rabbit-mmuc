@@ -256,6 +256,108 @@ func TestAudioTeardownOnLeave(t *testing.T) {
 	}
 }
 
+// videoNegotiate joins the SFU publishing both an Opus audio track and a VP8
+// video track over one peer connection, returning the client PC. The caller
+// must have already sent join and read history+roster.
+func videoNegotiate(t *testing.T, wc *wsClient, name string) *webrtc.PeerConnection {
+	t.Helper()
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("client pc: %v", err)
+	}
+	pc.OnICECandidate(func(cand *webrtc.ICECandidate) {
+		if cand == nil {
+			return
+		}
+		j := cand.ToJSON()
+		env := Envelope{Type: TypeWebRTCICE, Candidate: j.Candidate}
+		if j.SDPMid != nil {
+			env.SDPMid = *j.SDPMid
+		}
+		if j.SDPMLineIndex != nil {
+			idx := *j.SDPMLineIndex
+			env.SDPMLineIndex = &idx
+		}
+		_ = wc.write(env)
+	})
+
+	audio, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus}, "audio", "pub-"+name)
+	if err != nil {
+		t.Fatalf("client audio track: %v", err)
+	}
+	if _, err := pc.AddTrack(audio); err != nil {
+		t.Fatalf("client AddTrack audio: %v", err)
+	}
+	video, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}, "video", "pub-"+name)
+	if err != nil {
+		t.Fatalf("client video track: %v", err)
+	}
+	if _, err := pc.AddTrack(video); err != nil {
+		t.Fatalf("client AddTrack video: %v", err)
+	}
+	go func() {
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for range tick.C {
+			if err := audio.WriteSample(media.Sample{Data: []byte{0xf8, 0xff, 0xfe}, Duration: 20 * time.Millisecond}); err != nil {
+				return
+			}
+			// A minimal VP8 payload (keyframe-ish header) is enough to drive
+			// RTP forwarding for the presence assertion.
+			_ = video.WriteSample(media.Sample{Data: []byte{0x10, 0x00, 0x00}, Duration: 33 * time.Millisecond})
+		}
+	}()
+
+	offer, err := pc.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	if err := pc.SetLocalDescription(offer); err != nil {
+		t.Fatalf("SetLocalDescription: %v", err)
+	}
+	_ = wc.write(Envelope{Type: TypeWebRTCOffer, SDP: offer.SDP})
+	return pc
+}
+
+// A joined occupant publishing video causes the room to broadcast video-on to
+// other occupants, and video-off after the publisher leaves.
+func TestVideoNegotiationBroadcastsPresence(t *testing.T) {
+	ts, _ := newTestServer(t)
+	alice := dial(t, ts)
+	send(t, alice, Envelope{Type: TypeJoin, Room: "123456", Nick: "alice"})
+	readType(t, alice, TypeHistory)
+	readType(t, alice, TypeRoster)
+
+	bob := dial(t, ts)
+	send(t, bob, Envelope{Type: TypeJoin, Room: "123456", Nick: "bob"})
+	readType(t, bob, TypeHistory)
+	readType(t, bob, TypeRoster)
+	readType(t, alice, TypePresence) // bob joined
+
+	wc := &wsClient{c: alice}
+	pc := videoNegotiate(t, wc, "alice")
+	done := make(chan struct{})
+	defer close(done)
+	defer func() { _ = pc.Close() }()
+	pumpSignaling(t, wc, pc, done)
+	if !waitConnected(t, pc) {
+		t.Fatalf("alice media did not connect")
+	}
+
+	// Bob should observe alice publishing video.
+	if !awaitPresenceReason(t, bob, "alice", PresenceVideoOn) {
+		t.Fatalf("bob did not see alice video-on")
+	}
+
+	// Alice leaves; bob should see alice video-off after teardown.
+	_ = wc.write(Envelope{Type: TypeLeave})
+	if !awaitPresenceReason(t, bob, "alice", PresenceVideoOff) {
+		t.Fatalf("bob did not see alice video-off after leave")
+	}
+}
+
 // awaitPresenceReason reads presence envelopes until one matches nick+reason.
 func awaitPresenceReason(t *testing.T, c *websocket.Conn, nick, reason string) bool {
 	t.Helper()

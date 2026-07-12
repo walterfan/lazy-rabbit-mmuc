@@ -52,8 +52,10 @@ const (
 	// Internal: Pion callbacks bridged back onto the hub goroutine.
 	cmdSignalICE    // server ICE candidate to deliver to an occupant
 	cmdSignalOffer  // server renegotiation offer to deliver to an occupant
-	cmdAudioStarted // occupant's peer connection connected (publishing)
-	cmdAudioStopped // occupant's peer connection closed
+	cmdAudioStarted // occupant started publishing an audio track
+	cmdAudioStopped // occupant's audio track forwarding stopped
+	cmdVideoStarted // occupant started publishing a video track
+	cmdVideoStopped // occupant's video track forwarding stopped
 )
 
 // hubReply carries the outcome of a command back to the caller.
@@ -76,17 +78,20 @@ type hub struct {
 	sfu *sfu.RoomSFU
 	// publishing tracks which occupants currently publish audio.
 	publishing map[string]bool
+	// publishingVideo tracks which occupants currently publish video.
+	publishingVideo map[string]bool
 }
 
 func newHub(room *domain.Room, m *metrics.Metrics, onEmpty func(string), sfuAPI *sfu.API) *hub {
 	h := &hub{
-		room:       room,
-		clients:    make(map[string]*client),
-		cmds:       make(chan hubCmd, 32),
-		metrics:    m,
-		onEmpty:    onEmpty,
-		now:        time.Now,
-		publishing: make(map[string]bool),
+		room:            room,
+		clients:         make(map[string]*client),
+		cmds:            make(chan hubCmd, 32),
+		metrics:         m,
+		onEmpty:         onEmpty,
+		now:             time.Now,
+		publishing:      make(map[string]bool),
+		publishingVideo: make(map[string]bool),
 	}
 	if sfuAPI != nil {
 		// Pion callbacks run on Pion goroutines; bridge them onto the hub
@@ -100,14 +105,27 @@ func newHub(room *domain.Room, m *metrics.Metrics, onEmpty func(string), sfuAPI 
 			OnRenegotiate: func(occ, offerSDP string) {
 				h.post(hubCmd{kind: cmdSignalOffer, name: occ, sdp: offerSDP})
 			},
-			OnConnected: func(occ string) {
-				h.post(hubCmd{kind: cmdAudioStarted, name: occ})
+			OnTrackPublished: func(occ string, kind webrtc.RTPCodecType) {
+				if kind == webrtc.RTPCodecTypeVideo {
+					h.post(hubCmd{kind: cmdVideoStarted, name: occ})
+				} else {
+					h.post(hubCmd{kind: cmdAudioStarted, name: occ})
+				}
 			},
-			OnClosed: func(occ string) {
-				h.post(hubCmd{kind: cmdAudioStopped, name: occ})
+			OnTrackUnpublished: func(occ string, kind webrtc.RTPCodecType) {
+				if kind == webrtc.RTPCodecTypeVideo {
+					h.post(hubCmd{kind: cmdVideoStopped, name: occ})
+				} else {
+					h.post(hubCmd{kind: cmdAudioStopped, name: occ})
+				}
 			},
-			OnForward: func() {
-				if m != nil {
+			OnForward: func(kind webrtc.RTPCodecType) {
+				if m == nil {
+					return
+				}
+				if kind == webrtc.RTPCodecTypeVideo {
+					m.VideoForwarded.Inc()
+				} else {
 					m.AudioForwarded.Inc()
 				}
 			},
@@ -173,6 +191,10 @@ func (h *hub) run() {
 			h.handleAudioStarted(cmd)
 		case cmdAudioStopped:
 			h.handleAudioStopped(cmd)
+		case cmdVideoStarted:
+			h.handleVideoStarted(cmd)
+		case cmdVideoStopped:
+			h.handleVideoStopped(cmd)
 		}
 	}
 }
@@ -438,8 +460,46 @@ func (h *hub) handleAudioStopped(cmd hubCmd) {
 	})
 }
 
-// teardownAudio closes an occupant's peer connection and clears publishing
-// state. Idempotent — safe when the occupant never published.
+// handleVideoStarted marks an occupant as publishing video and notifies the room.
+func (h *hub) handleVideoStarted(cmd hubCmd) {
+	if h.publishingVideo[cmd.name] {
+		return
+	}
+	h.publishingVideo[cmd.name] = true
+	if h.metrics != nil {
+		h.metrics.VideoPublishers.Inc()
+	}
+	h.broadcastAll(Envelope{
+		Type:   TypePresence,
+		Room:   h.room.Number,
+		Nick:   cmd.name,
+		Action: PresenceVideoOn,
+		Reason: PresenceVideoOn,
+		TS:     h.now(),
+	})
+}
+
+// handleVideoStopped clears an occupant's video publishing state and notifies the room.
+func (h *hub) handleVideoStopped(cmd hubCmd) {
+	if !h.publishingVideo[cmd.name] {
+		return
+	}
+	delete(h.publishingVideo, cmd.name)
+	if h.metrics != nil {
+		h.metrics.VideoPublishers.Dec()
+	}
+	h.broadcastAll(Envelope{
+		Type:   TypePresence,
+		Room:   h.room.Number,
+		Nick:   cmd.name,
+		Action: PresenceVideoOff,
+		Reason: PresenceVideoOff,
+		TS:     h.now(),
+	})
+}
+
+// teardownAudio closes an occupant's peer connection and clears audio+video
+// publishing state. Idempotent — safe when the occupant never published.
 func (h *hub) teardownAudio(name string) {
 	if h.sfu != nil {
 		h.sfu.Close(name)
@@ -455,6 +515,20 @@ func (h *hub) teardownAudio(name string) {
 			Nick:   name,
 			Action: PresenceAudioOff,
 			Reason: PresenceAudioOff,
+			TS:     h.now(),
+		})
+	}
+	if h.publishingVideo[name] {
+		delete(h.publishingVideo, name)
+		if h.metrics != nil {
+			h.metrics.VideoPublishers.Dec()
+		}
+		h.broadcastAll(Envelope{
+			Type:   TypePresence,
+			Room:   h.room.Number,
+			Nick:   name,
+			Action: PresenceVideoOff,
+			Reason: PresenceVideoOff,
 			TS:     h.now(),
 		})
 	}
@@ -503,10 +577,11 @@ func (h *hub) occupantViews() []OccupantView {
 	out := make([]OccupantView, 0, len(occs))
 	for _, o := range occs {
 		out = append(out, OccupantView{
-			Name:       o.Name,
-			Role:       string(o.Role),
-			Presence:   string(o.Presence),
-			Publishing: h.publishing[o.Name],
+			Name:            o.Name,
+			Role:            string(o.Role),
+			Presence:        string(o.Presence),
+			Publishing:      h.publishing[o.Name],
+			PublishingVideo: h.publishingVideo[o.Name],
 		})
 	}
 	return out

@@ -20,6 +20,8 @@ type Metrics struct {
 	AudioPublishers     prometheus.Gauge
 	AudioForwarded      prometheus.Counter
 	AudioNegotiations   *prometheus.CounterVec
+	VideoPublishers     prometheus.Gauge
+	VideoForwarded      prometheus.Counter
 }
 
 // New creates a fresh registry and registers the chat collectors on it.
@@ -64,6 +66,14 @@ func New() *Metrics {
 			Name: "chat_audio_negotiations_total",
 			Help: "Total WebRTC audio negotiations by outcome.",
 		}, []string{"outcome"}),
+		VideoPublishers: factory.NewGauge(prometheus.GaugeOpts{
+			Name: "chat_video_publishers",
+			Help: "Number of occupants currently publishing video across all rooms.",
+		}),
+		VideoForwarded: factory.NewCounter(prometheus.CounterOpts{
+			Name: "chat_video_packets_forwarded_total",
+			Help: "Total video media packets forwarded to subscribers by the SFU.",
+		}),
 	}
 }
 

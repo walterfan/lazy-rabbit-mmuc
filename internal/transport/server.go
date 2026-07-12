@@ -178,6 +178,7 @@ func (s *Server) handleSettings(c *gin.Context) {
 		"passwordMin":         6,
 		"passwordMax":         9,
 		"audioEnabled":        s.sfuAPI != nil,
+		"videoEnabled":        s.sfuAPI != nil,
 		"iceServers":          s.iceServersView(),
 	})
 }

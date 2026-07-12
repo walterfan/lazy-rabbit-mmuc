@@ -2,18 +2,110 @@
 
 <!-- maintained-by: human+ai -->
 
-## Domain data models (`internal/domain`)
+## Domain objects (`internal/domain`)
 
-In-memory only (no chat persistence). Source: `internal/domain/domain.go`,
-`room.go`.
+The domain is pure Go (no web/WebRTC imports) and holds all chat state
+**in-memory** (no chat persistence). Source: `internal/domain/domain.go`,
+`room.go`, `registry.go`.
 
-- **Room** (`room.go`): `Number`, password (+`hasPass`), `occupants` map,
-  monotonic `seq`, bounded `history` (default cap 100), clock.
-- **Occupant** (`domain.go`): `Name`, `Role` (`owner` | `participant`),
-  `Presence` (`online` | `offline`).
-- **Message** (`domain.go`): `Seq`, `Room`, `Sender`, `Body`, `TS`.
-- **RoomRegistry** (`registry.go`): interface; `MemRegistry` is the in-memory
-  implementation and the seam for a future shared/persistent store.
+### UML class diagram
+
+```mermaid
+classDiagram
+    class RoomRegistry {
+        <<interface>>
+        +GetOrCreate(number, password) (Room, bool)
+        +Get(number) Room
+        +Remove(number)
+        +Count() int
+        +OccupantCount() int
+    }
+    class MemRegistry {
+        -mu sync.Mutex
+        -rooms map~string~Room
+        -now func() time.Time
+    }
+    class Room {
+        +Number string
+        -password string
+        -hasPass bool
+        -occupants map~string~Occupant
+        -seq int64
+        -history []Message
+        -historyCap int
+        +Join(name, password) (Occupant, error)
+        +Leave(name)
+        +MarkOffline(name) bool
+        +NewMessage(sender, body) (Message, error)
+        +Occupants() []Occupant
+        +History() []Message
+        +IsOwner(name) bool
+        +HasOccupant(name) bool
+        +HasPassword() bool
+        +Empty() bool
+    }
+    class Occupant {
+        +Name string
+        +Role Role
+        +Presence Presence
+    }
+    class Message {
+        +Seq int64
+        +Room string
+        +Sender string
+        +Body string
+        +TS time.Time
+    }
+    class Role {
+        <<enumeration>>
+        owner
+        participant
+    }
+    class Presence {
+        <<enumeration>>
+        online
+        offline
+    }
+    RoomRegistry <|.. MemRegistry : implements
+    MemRegistry "1" o-- "*" Room : owns
+    Room "1" o-- "*" Occupant : occupants (keyed by name)
+    Room "1" *-- "*" Message : bounded history
+    Occupant --> Role : has
+    Occupant --> Presence : has
+```
+
+### Object reference
+
+**Room** (`room.go`) — a MUC-style room keyed by number. Not concurrency-safe on
+its own; the transport hub serializes access via a single goroutine.
+
+| Field | Type | Notes |
+|-------|------|-------|
+| `Number` | `string` | 6–9 digit room id (exported) |
+| `password` / `hasPass` | `string` / `bool` | Optional room password |
+| `occupants` | `map[string]Occupant` | Keyed by name |
+| `seq` | `int64` | Monotonic message sequence |
+| `history` / `historyCap` | `[]Message` / `int` | Bounded, oldest-first (default cap 100) |
+
+Key methods: `Join`, `Leave`, `MarkOffline`, `NewMessage`, `Occupants`,
+`History`, `IsOwner`, `HasOccupant`, `HasPassword`, `Empty`.
+
+**Occupant** (`domain.go`): `Name`, `Role` (`RoleOwner` | `RoleParticipant`),
+`Presence` (`PresenceOnline` | `PresenceOffline`).
+
+**Message** (`domain.go`): `Seq`, `Room`, `Sender`, `Body`, `TS`.
+
+**RoomRegistry** (`registry.go`): interface (`GetOrCreate`, `Get`, `Remove`,
+`Count`, `OccupantCount`); `MemRegistry` is the in-memory implementation and the
+seam for a future shared/persistent store.
+
+**Supporting value types** (`domain.go`): `Limits` (name/body/room-number length
+bounds), `Settings` (guests, password enforcement, `PasswordRule`), and the
+`PasswordRule` enum (`digits` | `alphanumeric`).
+
+> The wire types `OccupantView` and `MessageView` (in `internal/transport`) are
+> projections of `Occupant` and `Message` for JSON — see
+> [Envelope fields](#envelope-fields-selected) below.
 
 ## Persistence: user store (`internal/auth`)
 

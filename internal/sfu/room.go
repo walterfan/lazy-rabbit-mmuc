@@ -17,8 +17,7 @@ type Callbacks struct {
 	// OnICECandidate fires when the server produces a local ICE candidate for
 	// the named occupant. The candidate must be relayed to that occupant.
 	OnICECandidate func(occupant string, c webrtc.ICECandidateInit)
-	// OnConnected fires when the occupant's peer connection becomes connected
-	// (i.e. the occupant is publishing audio).
+	// OnConnected fires when the occupant's peer connection becomes connected.
 	OnConnected func(occupant string)
 	// OnClosed fires when the occupant's peer connection is closed/failed.
 	OnClosed func(occupant string)
@@ -26,20 +25,27 @@ type Callbacks struct {
 	// a new offer (e.g. a new publisher's track was added). The offer must be
 	// delivered to that occupant, who answers via HandleAnswer.
 	OnRenegotiate func(occupant string, offerSDP string)
-	// OnForward fires each time a media packet is forwarded to a subscriber,
-	// for metrics. May be nil.
-	OnForward func()
+	// OnForward fires each time a media packet of the given kind is forwarded to
+	// a subscriber, for metrics. May be nil.
+	OnForward func(kind webrtc.RTPCodecType)
+	// OnTrackPublished fires when the occupant begins publishing a track of the
+	// given kind (audio or video). May be nil.
+	OnTrackPublished func(occupant string, kind webrtc.RTPCodecType)
+	// OnTrackUnpublished fires when forwarding of the occupant's track of the
+	// given kind stops (the remote track ended). May be nil.
+	OnTrackUnpublished func(occupant string, kind webrtc.RTPCodecType)
 }
 
-// peerState holds one occupant's server-side peer connection, the local track
-// that carries their published audio to subscribers, and bookkeeping.
+// peerState holds one occupant's server-side peer connection, the local tracks
+// that carry their published audio and video to subscribers, and bookkeeping.
 type peerState struct {
-	name  string
-	pc    *webrtc.PeerConnection
-	local *webrtc.TrackLocalStaticRTP // forwards this occupant's audio to others
-	// senders maps a subscriber occupant name to the RTPSender created when we
-	// added this peer's local track to that subscriber's connection.
-	senders map[string]*webrtc.RTPSender
+	name       string
+	pc         *webrtc.PeerConnection
+	localAudio *webrtc.TrackLocalStaticRTP // forwards this occupant's audio to others
+	localVideo *webrtc.TrackLocalStaticRTP // forwards this occupant's video to others
+	// senders maps a subscriber occupant name to the RTPSenders created when we
+	// added this peer's local tracks to that subscriber's connection.
+	senders map[string][]*webrtc.RTPSender
 }
 
 // RoomSFU is the per-room selective forwarding unit. It owns one peer
@@ -93,17 +99,31 @@ func (r *RoomSFU) handleOfferLocked(occupant, offerSDP string) (string, []string
 		return "", nil, fmt.Errorf("new peer connection: %w", err)
 	}
 
-	// A local track that carries this occupant's audio to subscribers.
-	local, err := webrtc.NewTrackLocalStaticRTP(
+	// Local tracks that carry this occupant's audio and video to subscribers.
+	localAudio, err := webrtc.NewTrackLocalStaticRTP(
 		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus},
 		"audio", "sfu-"+occupant,
 	)
 	if err != nil {
 		_ = pc.Close()
-		return "", nil, fmt.Errorf("new local track: %w", err)
+		return "", nil, fmt.Errorf("new local audio track: %w", err)
+	}
+	localVideo, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8},
+		"video", "sfu-"+occupant,
+	)
+	if err != nil {
+		_ = pc.Close()
+		return "", nil, fmt.Errorf("new local video track: %w", err)
 	}
 
-	ps := &peerState{name: occupant, pc: pc, local: local, senders: make(map[string]*webrtc.RTPSender)}
+	ps := &peerState{
+		name:       occupant,
+		pc:         pc,
+		localAudio: localAudio,
+		localVideo: localVideo,
+		senders:    make(map[string][]*webrtc.RTPSender),
+	}
 	r.peers[occupant] = ps
 
 	// Server ICE candidates are relayed to this occupant.
@@ -129,9 +149,21 @@ func (r *RoomSFU) handleOfferLocked(occupant, offerSDP string) (string, []string
 		}
 	})
 
-	// Inbound audio: read RTP and write it to the local forwarding track.
+	// Inbound media: route each remote track to the matching local forwarding
+	// track by kind (audio -> localAudio, video -> localVideo).
 	pc.OnTrack(func(remote *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
-		r.pump(occupant, remote, local)
+		kind := remote.Kind()
+		local := localAudio
+		if kind == webrtc.RTPCodecTypeVideo {
+			local = localVideo
+		}
+		if r.cb.OnTrackPublished != nil {
+			r.cb.OnTrackPublished(occupant, kind)
+		}
+		r.pump(remote, local, kind)
+		if r.cb.OnTrackUnpublished != nil {
+			r.cb.OnTrackUnpublished(occupant, kind)
+		}
 	})
 
 	// Subscribe this new occupant to every existing publisher, and subscribe
@@ -143,14 +175,22 @@ func (r *RoomSFU) handleOfferLocked(occupant, offerSDP string) (string, []string
 			continue
 		}
 		// existing publisher -> this occupant (part of this offer, no reneg)
-		if sender, err := pc.AddTrack(other.local); err == nil {
-			ps.senders[otherName] = sender
-			drainRTCP(sender)
+		for _, t := range []*webrtc.TrackLocalStaticRTP{other.localAudio, other.localVideo} {
+			if sender, err := pc.AddTrack(t); err == nil {
+				ps.senders[otherName] = append(ps.senders[otherName], sender)
+				drainRTCP(sender)
+			}
 		}
 		// this occupant -> existing subscriber (needs renegotiation)
-		if sender, err := other.pc.AddTrack(local); err == nil {
-			other.senders[occupant] = sender
-			drainRTCP(sender)
+		added := false
+		for _, t := range []*webrtc.TrackLocalStaticRTP{localAudio, localVideo} {
+			if sender, err := other.pc.AddTrack(t); err == nil {
+				other.senders[occupant] = append(other.senders[occupant], sender)
+				drainRTCP(sender)
+				added = true
+			}
+		}
+		if added {
 			renegotiate = append(renegotiate, otherName)
 		}
 	}
@@ -257,13 +297,14 @@ func (r *RoomSFU) closeLocked(occupant string) {
 		return
 	}
 	delete(r.peers, occupant)
-	// Remove this occupant's forwarded track from every other subscriber.
-	for otherName, other := range r.peers {
-		if sender, ok := other.senders[occupant]; ok {
-			_ = other.pc.RemoveTrack(sender)
+	// Remove this occupant's forwarded tracks from every other subscriber.
+	for _, other := range r.peers {
+		if senders, ok := other.senders[occupant]; ok {
+			for _, sender := range senders {
+				_ = other.pc.RemoveTrack(sender)
+			}
 			delete(other.senders, occupant)
 		}
-		_ = otherName
 	}
 	_ = ps.pc.Close()
 }
@@ -271,7 +312,7 @@ func (r *RoomSFU) closeLocked(occupant string) {
 // pump copies RTP packets from a remote (published) track to the occupant's
 // local forwarding track. It runs on a Pion-managed goroutine and exits when
 // the remote track ends.
-func (r *RoomSFU) pump(occupant string, remote *webrtc.TrackRemote, local *webrtc.TrackLocalStaticRTP) {
+func (r *RoomSFU) pump(remote *webrtc.TrackRemote, local *webrtc.TrackLocalStaticRTP, kind webrtc.RTPCodecType) {
 	pkt := &rtp.Packet{}
 	buf := make([]byte, 1500)
 	for {
@@ -290,7 +331,7 @@ func (r *RoomSFU) pump(occupant string, remote *webrtc.TrackRemote, local *webrt
 			continue
 		}
 		if r.cb.OnForward != nil {
-			r.cb.OnForward()
+			r.cb.OnForward(kind)
 		}
 	}
 }

@@ -32,6 +32,10 @@ const (
 	// render an audio indicator without a new envelope type.
 	PresenceAudioOn  = "audio-on"
 	PresenceAudioOff = "audio-off"
+	// Video publishing transitions, carried as presence actions so clients can
+	// render a video indicator without a new envelope type.
+	PresenceVideoOn  = "video-on"
+	PresenceVideoOff = "video-off"
 )
 
 // Error codes for signaling (machine-readable).
@@ -57,10 +61,11 @@ const (
 
 // OccupantView is the wire representation of an occupant.
 type OccupantView struct {
-	Name       string `json:"name"`
-	Role       string `json:"role"`
-	Presence   string `json:"presence,omitempty"`
-	Publishing bool   `json:"publishing,omitempty"` // true when publishing audio
+	Name            string `json:"name"`
+	Role            string `json:"role"`
+	Presence        string `json:"presence,omitempty"`
+	Publishing      bool   `json:"publishing,omitempty"`      // true when publishing audio
+	PublishingVideo bool   `json:"publishingVideo,omitempty"` // true when publishing video
 }
 
 // MessageView is the wire representation of a retained history message.

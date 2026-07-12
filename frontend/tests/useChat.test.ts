@@ -231,14 +231,18 @@ describe('useChat auth + moderation', () => {
 // --- Audio (WebRTC) ---
 
 class FakeTrack {
-  kind = 'audio'
   enabled = true
   stop = vi.fn()
+  constructor(public kind: 'audio' | 'video' = 'audio') {}
 }
 class FakeStream {
-  private tracks = [new FakeTrack()]
+  private audio = [new FakeTrack('audio')]
+  private video = [new FakeTrack('video')]
   getAudioTracks() {
-    return this.tracks
+    return this.audio
+  }
+  getVideoTracks() {
+    return this.video
   }
 }
 class FakePC {
@@ -340,5 +344,69 @@ describe('useChat audio', () => {
     expect(chat.occupants.value.find((o) => o.name === 'bob')?.publishing).toBe(true)
     ws.fireMessage({ type: EnvType.Presence, action: PresenceAction.AudioOff, nick: 'bob' })
     expect(chat.occupants.value.find((o) => o.name === 'bob')?.publishing).toBe(false)
+  })
+})
+
+describe('useChat video', () => {
+  it('joinVideo captures the camera, adds a video track, and sends webrtc-offer', async () => {
+    const { ws, chat, pc } = setupAudio()
+    await chat.joinVideo()
+    expect(pc.addTrack).toHaveBeenCalled()
+    expect(pc.createOffer).toHaveBeenCalled()
+    const offer = lastSent(ws, EnvType.WebRTCOffer)
+    expect(offer).toMatchObject({ type: EnvType.WebRTCOffer, sdp: 'OFFER_SDP' })
+    expect(chat.videoActive.value).toBe(true)
+    expect(chat.localVideoStream.value).not.toBeNull()
+  })
+
+  it('reuses the shared peer connection for audio then video', async () => {
+    const { chat, pc } = setupAudio()
+    await chat.joinAudio()
+    await chat.joinVideo()
+    // Both media types negotiated on the same connection instance.
+    expect(pc.addTrack).toHaveBeenCalledTimes(2)
+    expect(chat.audioActive.value).toBe(true)
+    expect(chat.videoActive.value).toBe(true)
+  })
+
+  it('routes remote video tracks into remoteVideoStreams and audio into remoteStreams', async () => {
+    const { chat, pc } = setupAudio()
+    await chat.joinVideo()
+    const videoStream = { id: 'v' } as unknown as MediaStream
+    const audioStream = { id: 'a' } as unknown as MediaStream
+    pc.ontrack?.({ streams: [videoStream], track: { kind: 'video' } as MediaStreamTrack })
+    pc.ontrack?.({ streams: [audioStream], track: { kind: 'audio' } as MediaStreamTrack })
+    expect(chat.remoteVideoStreams.value.map((s) => s.id)).toEqual(['v'])
+    expect(chat.remoteStreams.value.map((s) => s.id)).toEqual(['a'])
+  })
+
+  it('stopVideo releases the camera and closes the idle connection', async () => {
+    const { chat, pc, stream } = setupAudio()
+    await chat.joinVideo()
+    chat.stopVideo()
+    expect(stream.getVideoTracks()[0].stop).toHaveBeenCalled()
+    expect(chat.videoActive.value).toBe(false)
+    expect(chat.localVideoStream.value).toBeNull()
+    // No audio active, so the shared connection is torn down.
+    expect(pc.closed).toBe(true)
+  })
+
+  it('stopVideo keeps audio and the connection alive when audio is active', async () => {
+    const { chat, pc } = setupAudio()
+    await chat.joinAudio()
+    await chat.joinVideo()
+    chat.stopVideo()
+    expect(chat.videoActive.value).toBe(false)
+    expect(chat.audioActive.value).toBe(true)
+    expect(pc.closed).toBe(false)
+  })
+
+  it('reflects video-on/off presence as occupant publishingVideo state', () => {
+    const { ws, chat } = setupAudio()
+    ws.fireMessage({ type: EnvType.Presence, action: PresenceAction.Joined, nick: 'bob' })
+    ws.fireMessage({ type: EnvType.Presence, action: PresenceAction.VideoOn, nick: 'bob' })
+    expect(chat.occupants.value.find((o) => o.name === 'bob')?.publishingVideo).toBe(true)
+    ws.fireMessage({ type: EnvType.Presence, action: PresenceAction.VideoOff, nick: 'bob' })
+    expect(chat.occupants.value.find((o) => o.name === 'bob')?.publishingVideo).toBe(false)
   })
 })

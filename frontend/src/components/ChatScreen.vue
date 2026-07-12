@@ -11,6 +11,10 @@ const props = defineProps<{
   audioActive?: boolean
   audioMuted?: boolean
   remoteStreams?: MediaStream[]
+  videoEnabled?: boolean
+  videoActive?: boolean
+  remoteVideoStreams?: MediaStream[]
+  localVideoStream?: MediaStream | null
 }>()
 const emit = defineEmits<{
   send: [body: string]
@@ -21,6 +25,8 @@ const emit = defineEmits<{
   save: []
   audioJoin: []
   audioMute: []
+  videoJoin: []
+  videoStop: []
 }>()
 
 const draft = ref('')
@@ -120,6 +126,24 @@ function attachStream(el: Element | ComponentPublicInstance | null, stream: Medi
           {{ audioMuted ? 'Unmute' : 'Mute' }}
         </button>
       </template>
+      <template v-if="videoEnabled">
+        <button
+          v-if="!videoActive"
+          data-test="qm-video-start"
+          class="rounded bg-indigo-600 px-3 py-2 text-sm text-white hover:bg-indigo-500"
+          @click="emit('videoJoin')"
+        >
+          Start Video
+        </button>
+        <button
+          v-else
+          data-test="qm-video-stop"
+          class="rounded bg-indigo-700 px-3 py-2 text-sm text-white hover:bg-indigo-600"
+          @click="emit('videoStop')"
+        >
+          Stop Video
+        </button>
+      </template>
     </aside>
 
     <!-- Occupants -->
@@ -156,6 +180,13 @@ function attachStream(el: Element | ComponentPublicInstance | null, stream: Medi
               title="publishing audio"
               >🔊</span
             >
+            <span
+              v-if="o.publishingVideo"
+              data-test="video-indicator"
+              class="text-xs text-indigo-600"
+              title="publishing video"
+              >📹</span
+            >
           </label>
         </li>
       </ul>
@@ -169,6 +200,32 @@ function attachStream(el: Element | ComponentPublicInstance | null, stream: Medi
       data-test="remote-audio"
       autoplay
     ></audio>
+
+    <!-- Video tiles: local self-view + remote streams -->
+    <aside
+      v-if="videoActive || (remoteVideoStreams ?? []).length"
+      data-test="video-tiles"
+      class="flex w-48 flex-col gap-2 rounded-lg border border-indigo-200 bg-white/70 p-2 shadow-sm backdrop-blur"
+    >
+      <video
+        v-if="videoActive && localVideoStream"
+        :ref="(el) => attachStream(el, localVideoStream as MediaStream)"
+        data-test="local-video"
+        class="w-full rounded bg-black"
+        autoplay
+        playsinline
+        muted
+      ></video>
+      <video
+        v-for="(stream, i) in remoteVideoStreams ?? []"
+        :key="i"
+        :ref="(el) => attachStream(el, stream)"
+        data-test="remote-video"
+        class="w-full rounded bg-black"
+        autoplay
+        playsinline
+      ></video>
+    </aside>
 
     <!-- Chat -->
     <section

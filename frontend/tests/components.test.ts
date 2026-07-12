@@ -148,6 +148,40 @@ describe('ChatScreen', () => {
     })
     expect(wrapper.findAll('[data-test="audio-indicator"]')).toHaveLength(1)
   })
+
+  it('hides video controls when video is disabled', () => {
+    const wrapper = mount(ChatScreen, { props: base })
+    expect(wrapper.find('[data-test="qm-video-start"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="qm-video-stop"]').exists()).toBe(false)
+  })
+
+  it('shows Start Video and emits videoJoin when enabled', async () => {
+    const wrapper = mount(ChatScreen, { props: { ...base, videoEnabled: true } })
+    await wrapper.get('[data-test="qm-video-start"]').trigger('click')
+    expect(wrapper.emitted('videoJoin')).toBeTruthy()
+  })
+
+  it('shows Stop Video and emits videoStop when video is active', async () => {
+    const wrapper = mount(ChatScreen, {
+      props: { ...base, videoEnabled: true, videoActive: true },
+    })
+    expect(wrapper.find('[data-test="qm-video-start"]').exists()).toBe(false)
+    await wrapper.get('[data-test="qm-video-stop"]').trigger('click')
+    expect(wrapper.emitted('videoStop')).toBeTruthy()
+  })
+
+  it('renders a video indicator for occupants publishing video', () => {
+    const wrapper = mount(ChatScreen, {
+      props: {
+        ...base,
+        occupants: [
+          { name: 'alice', role: 'owner', publishingVideo: false },
+          { name: 'bob', role: 'participant', publishingVideo: true },
+        ],
+      },
+    })
+    expect(wrapper.findAll('[data-test="video-indicator"]')).toHaveLength(1)
+  })
 })
 
 describe('NavBar', () => {

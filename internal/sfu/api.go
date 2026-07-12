@@ -17,6 +17,7 @@ import (
 
 	"github.com/pion/ice/v4"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/intervalpli"
 	"github.com/pion/webrtc/v4"
 )
 
@@ -44,9 +45,11 @@ type API struct {
 	udpMux     ice.UDPMux // may be nil
 }
 
-// NewAPI builds the shared WebRTC API: an Opus-only MediaEngine, the default
-// interceptor registry, and a SettingEngine optionally bound to a single UDP
-// mux port. It returns an error if the media engine or UDP mux cannot be set up.
+// NewAPI builds the shared WebRTC API: a MediaEngine registering Opus audio and
+// VP8 video, the default interceptor registry (plus a PLI generator so late
+// video subscribers get a keyframe), and a SettingEngine optionally bound to a
+// single UDP mux port. It returns an error if the media engine, interceptors,
+// or UDP mux cannot be set up.
 func NewAPI(cfg Config) (*API, error) {
 	me := &webrtc.MediaEngine{}
 	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
@@ -60,11 +63,31 @@ func NewAPI(cfg Config) (*API, error) {
 	}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, fmt.Errorf("register opus codec: %w", err)
 	}
+	if err := me.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{
+			MimeType:  webrtc.MimeTypeVP8,
+			ClockRate: 90000,
+			RTCPFeedback: []webrtc.RTCPFeedback{
+				{Type: "nack"},
+				{Type: "nack", Parameter: "pli"},
+			},
+		},
+		PayloadType: 96,
+	}, webrtc.RTPCodecTypeVideo); err != nil {
+		return nil, fmt.Errorf("register vp8 codec: %w", err)
+	}
 
 	ir := &interceptor.Registry{}
 	if err := webrtc.RegisterDefaultInterceptors(me, ir); err != nil {
 		return nil, fmt.Errorf("register interceptors: %w", err)
 	}
+	// Periodically request a keyframe (PLI) so subscribers that join mid-stream
+	// can decode video promptly.
+	pli, err := intervalpli.NewReceiverInterceptor()
+	if err != nil {
+		return nil, fmt.Errorf("new pli interceptor: %w", err)
+	}
+	ir.Add(pli)
 
 	se := webrtc.SettingEngine{}
 	var mux ice.UDPMux

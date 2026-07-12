@@ -1,6 +1,7 @@
 package sfu
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,63 @@ func newTestAPI(t *testing.T) *API {
 		t.Fatalf("NewAPI: %v", err)
 	}
 	return a
+}
+
+// A client offering both audio (Opus) and video (VP8) negotiates successfully:
+// the SFU registers a video codec and produces an answer that keeps the video
+// m-section active (proving VP8 was accepted, not rejected).
+func TestVideoOfferNegotiates(t *testing.T) {
+	api := newTestAPI(t)
+	room := api.NewRoom(Callbacks{})
+	t.Cleanup(room.CloseAll)
+
+	client, err := webrtc.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatalf("client pc: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	audio, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus}, "audio", "pub")
+	if err != nil {
+		t.Fatalf("audio track: %v", err)
+	}
+	if _, err := client.AddTrack(audio); err != nil {
+		t.Fatalf("add audio: %v", err)
+	}
+	video, err := webrtc.NewTrackLocalStaticSample(
+		webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8}, "video", "pub")
+	if err != nil {
+		t.Fatalf("video track: %v", err)
+	}
+	if _, err := client.AddTrack(video); err != nil {
+		t.Fatalf("add video: %v", err)
+	}
+
+	offer, err := client.CreateOffer(nil)
+	if err != nil {
+		t.Fatalf("CreateOffer: %v", err)
+	}
+	if err := client.SetLocalDescription(offer); err != nil {
+		t.Fatalf("SetLocalDescription: %v", err)
+	}
+	answer, err := room.HandleOffer("alice", offer.SDP)
+	if err != nil {
+		t.Fatalf("HandleOffer with video: %v", err)
+	}
+	if answer == "" {
+		t.Fatalf("empty answer for audio+video offer")
+	}
+	if err := client.SetRemoteDescription(webrtc.SessionDescription{
+		Type: webrtc.SDPTypeAnswer, SDP: answer,
+	}); err != nil {
+		t.Fatalf("client SetRemoteDescription: %v", err)
+	}
+	// The answer must reference VP8 (payload 96 negotiated), i.e. the video
+	// codec was accepted by the MediaEngine rather than rejected (m=... 0).
+	if !strings.Contains(strings.ToLower(answer), "vp8") {
+		t.Fatalf("answer did not negotiate VP8:\n%s", answer)
+	}
 }
 
 // audioClient is a browser-like publisher used in tests: it publishes one Opus
@@ -134,7 +192,7 @@ func TestRoomForwardsBetweenTwoPeers(t *testing.T) {
 				ch <- c
 			}
 		},
-		OnConnected: func(occ string) {
+		OnTrackPublished: func(occ string, _ webrtc.RTPCodecType) {
 			mu.Lock()
 			connected[occ] = true
 			mu.Unlock()
